@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RAGBot – Document Q&A</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; }
+  header { background: #1e293b; border-bottom: 1px solid #334155; padding: 16px 32px; display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 22px; color: #60a5fa; }
+  header span { font-size: 13px; color: #94a3b8; }
+  .container { max-width: 900px; margin: 0 auto; padding: 32px 16px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px; margin-bottom: 24px; }
+  .card h2 { font-size: 16px; color: #94a3b8; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 16px; }
+  .upload-area { border: 2px dashed #334155; border-radius: 8px; padding: 32px; text-align: center; cursor: pointer; transition: border-color .2s; }
+  .upload-area:hover { border-color: #60a5fa; }
+  .upload-area input { display: none; }
+  .upload-area p { color: #64748b; font-size: 14px; margin-top: 8px; }
+  .btn { padding: 10px 20px; border-radius: 8px; border: none; font-size: 14px; font-weight: 600; cursor: pointer; transition: opacity .2s; }
+  .btn-primary { background: #3b82f6; color: white; }
+  .btn-primary:hover { opacity: .85; }
+  .btn-primary:disabled { opacity: .4; cursor: not-allowed; }
+  .doc-badge { display: inline-block; background: #0f172a; border: 1px solid #334155; border-radius: 20px; padding: 4px 12px; font-size: 12px; color: #60a5fa; margin: 4px; }
+  .input-row { display: flex; gap: 10px; }
+  .input-row input { flex: 1; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px 16px; color: #e2e8f0; font-size: 15px; outline: none; }
+  .input-row input:focus { border-color: #60a5fa; }
+  .messages { min-height: 200px; max-height: 480px; overflow-y: auto; }
+  .msg { padding: 14px; border-radius: 8px; margin-bottom: 12px; font-size: 14px; line-height: 1.6; }
+  .msg.user { background: #1d4ed8; color: white; }
+  .msg.bot { background: #0f172a; border: 1px solid #334155; }
+  .msg.bot .answer { color: #e2e8f0; margin-bottom: 10px; }
+  .msg.bot .sources { font-size: 12px; color: #64748b; }
+  .msg.bot .sources span { display: block; padding: 4px 0; border-top: 1px solid #1e293b; margin-top: 4px; }
+  .status { font-size: 13px; color: #60a5fa; padding: 8px 0; }
+  .error { color: #f87171; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🤖 RAGBot</h1>
+  <span>LLM-powered Document Q&A — Upload any PDF, ask anything</span>
+</header>
+<div class="container">
+
+  <!-- Upload -->
+  <div class="card">
+    <h2>📄 Upload Document</h2>
+    <div class="upload-area" onclick="document.getElementById('fileInput').click()">
+      <div style="font-size:36px">📂</div>
+      <p>Click to upload a PDF</p>
+      <p>Supports research papers, contracts, reports, manuals</p>
+      <input type="file" id="fileInput" accept=".pdf" onchange="uploadFile(this)">
+    </div>
+    <div id="uploadStatus" class="status" style="margin-top:10px"></div>
+    <div id="docList" style="margin-top:12px"></div>
+  </div>
+
+  <!-- Q&A -->
+  <div class="card">
+    <h2>💬 Ask a Question</h2>
+    <div class="messages" id="messages">
+      <div class="msg bot"><div class="answer">Upload a PDF above, then ask me anything about it. I'll find the answer and show you exactly where it came from.</div></div>
+    </div>
+    <div style="margin-top:16px" class="input-row">
+      <input type="text" id="questionInput" placeholder="What are the main findings? Summarise section 3..." onkeydown="if(event.key==='Enter') ask()">
+      <button class="btn btn-primary" id="askBtn" onclick="ask()">Ask</button>
+    </div>
+    <div id="askStatus" class="status"></div>
+  </div>
+
+</div>
+
+<script>
+let currentDoc = null;
+
+async function uploadFile(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const status = document.getElementById('uploadStatus');
+  status.textContent = `Uploading and indexing "${file.name}"...`;
+  const formData = new FormData();
+  formData.append('file', file);
+  try {
+    const res = await fetch('/upload', { method: 'POST', body: formData });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail);
+    currentDoc = data.doc_id;
+    status.textContent = `✅ "${data.filename}" indexed — ${data.chunks} chunks ready.`;
+    loadDocs();
+  } catch(e) {
+    status.innerHTML = `<span class="error">❌ ${e.message}</span>`;
+  }
+}
+
+async function loadDocs() {
+  const res = await fetch('/docs-list');
+  const data = await res.json();
+  const list = document.getElementById('docList');
+  list.innerHTML = data.documents.length
+    ? 'Loaded: ' + data.documents.map(d => `<span class="doc-badge" onclick="currentDoc='${d}'" title="Click to select">${d}</span>`).join('')
+    : '';
+  if (data.documents.length && !currentDoc) currentDoc = data.documents[0];
+}
+
+async function ask() {
+  const input = document.getElementById('questionInput');
+  const q = input.value.trim();
+  if (!q) return;
+  if (!currentDoc) { document.getElementById('askStatus').innerHTML = '<span class="error">Upload a document first.</span>'; return; }
+
+  addMessage(q, 'user');
+  input.value = '';
+  document.getElementById('askBtn').disabled = true;
+  document.getElementById('askStatus').textContent = 'Searching and generating answer...';
+
+  try {
+    const res = await fetch('/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: q, doc_id: currentDoc })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail);
+    addBotMessage(data.answer, data.sources, data.processing_time_ms);
+    document.getElementById('askStatus').textContent = `Answered in ${data.processing_time_ms}ms`;
+  } catch(e) {
+    document.getElementById('askStatus').innerHTML = `<span class="error">❌ ${e.message}</span>`;
+  }
+  document.getElementById('askBtn').disabled = false;
+}
+
+function addMessage(text, role) {
+  const div = document.createElement('div');
+  div.className = `msg ${role}`;
+  div.innerHTML = `<div class="answer">${text}</div>`;
+  document.getElementById('messages').appendChild(div);
+  div.scrollIntoView({ behavior: 'smooth' });
+}
+
+function addBotMessage(answer, sources, ms) {
+  const div = document.createElement('div');
+  div.className = 'msg bot';
+  const srcHtml = sources.length
+    ? `<div class="sources"><strong>Sources:</strong>${sources.map(s => `<span>${s}</span>`).join('')}</div>`
+    : '';
+  div.innerHTML = `<div class="answer">${answer}</div>${srcHtml}`;
+  document.getElementById('messages').appendChild(div);
+  div.scrollIntoView({ behavior: 'smooth' });
+}
+
+loadDocs();
+</script>
+</body>
+</html>
